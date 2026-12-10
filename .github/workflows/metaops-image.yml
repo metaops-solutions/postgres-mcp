@@ -151,8 +151,10 @@ jobs:
           out=$(call 2 "SELECT ST_AsText(geom) AS wkt FROM public.places")
           echo "$out" | grep -q 'POINT(-0.12 51.5)' || { echo "PostGIS query failed: $out"; exit 1; }
 
+          # The success response contains "isError":false, so match that exactly
+          # (a bare grep for 'error' would hit the key name itself).
           out=$(call 3 "CREATE TEMP TABLE scratch AS SELECT id FROM public.places")
-          echo "$out" | grep -qi 'error' && { echo "temp table refused: $out"; exit 1; }
+          echo "$out" | grep -q '"isError":false' || { echo "temp table refused: $out"; exit 1; }
 
           out=$(call 4 "CREATE TABLE public.evil(x int)")
           echo "$out" | grep -qi 'permission denied' || { echo "permanent CREATE was not refused: $out"; exit 1; }
