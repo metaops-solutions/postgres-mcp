@@ -103,11 +103,16 @@ jobs:
           docker network create smoke
           docker run -d --name pg --network smoke -e POSTGRES_PASSWORD=admin \
             postgis/postgis:16-3.5
-          for i in $(seq 1 60); do
-            docker exec pg pg_isready -U postgres -q && \
-              docker exec pg psql -U postgres -tAc 'select 1' >/dev/null 2>&1 && break
+          # Wait for the FINAL server: during init the image runs a temporary
+          # server on the unix socket only (listen_addresses=''), then restarts.
+          # Checking over TCP skips that phase; the socket check alone let the
+          # MCP start against a restarting Postgres (run 48508816510).
+          pg_up=
+          for i in $(seq 1 90); do
+            if docker exec pg pg_isready -h 127.0.0.1 -U postgres -q; then pg_up=1; break; fi
             sleep 1
           done
+          [ -n "$pg_up" ] || { echo "postgres did not come up"; docker logs pg; exit 1; }
           docker exec pg psql -U postgres -v ON_ERROR_STOP=1 -c "
             CREATE EXTENSION IF NOT EXISTS postgis;
             CREATE TABLE public.places(id int, geom geometry(Point, 4326));
@@ -124,10 +129,16 @@ jobs:
             --access-mode=unrestricted --transport=streamable-http \
             --streamable-http-host=0.0.0.0 --streamable-http-port=8000 \
             --allowed-hosts=mcp.example.test
-          for i in $(seq 1 30); do
+          # The server listens only after its first pool connect succeeds or
+          # times out (psycopg_pool default: 30 s), so allow well over that.
+          code=000
+          for i in $(seq 1 90); do
             code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: mcp.example.test' -X POST localhost:8000/mcp || true)
             [ "$code" != "000" ] && break; sleep 1
           done
+          [ "$code" != "000" ] || { echo "MCP server did not start listening"; docker logs mcp; exit 1; }
+          docker logs mcp 2>&1 | grep -q 'Successfully connected to database' \
+            || { echo "MCP server did not connect to Postgres"; docker logs mcp; exit 1; }
 
           ct='Content-Type: application/json'; ac='Accept: application/json, text/event-stream'
           host='Host: mcp.example.test'
